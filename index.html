@@ -1,0 +1,2002 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="theme-color" content="#0f172a" />
+  <title>Score Sheet Bola Voli PBVSI</title>
+
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- React & ReactDOM 18 -->
+  <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <!-- Babel untuk JSX di Browser -->
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <!-- html2pdf untuk Unduh PDF Langsung -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js"></script>
+
+  <style>
+    html, body, #root {
+      height: 100%;
+      width: 100%;
+      margin: 0;
+      padding: 0;
+      background-color: #0f172a;
+      -webkit-tap-highlight-color: transparent;
+    }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useState, useEffect } = React;
+
+    // --- KUNCI PENYIMPANAN OTOMATIS (LOCALSTORAGE) ---
+    const STORAGE_KEY = 'pbvsi_scoresheet_autosave_v1';
+
+    const loadSavedSession = () => {
+      try {
+        const raw = window.localStorage.getItem(STORAGE_KEY);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        return parsed && typeof parsed === 'object' ? parsed : null;
+      } catch (err) {
+        return null;
+      }
+    };
+
+    const initialSavedSession = loadSavedSession();
+
+    const createInitialSubSlots = (lineup) => {
+      const slots = {};
+      ['1', '2', '3', '4', '5', '6'].forEach((roleId, idx) => {
+        slots[roleId] = {
+          starter: (lineup && lineup[idx]) ? String(lineup[idx]) : roleId,
+          subPlayer: '',
+          count: 0,
+          scoreOut: '',
+          scoreIn: ''
+        };
+      });
+      return slots;
+    };
+
+    const DEFAULT_MATCH_STATE = {
+      scoreA: 0,
+      scoreB: 0,
+      setsA: 0,
+      setsB: 0,
+      serving: 'A',
+      posA: [],
+      posB: [],
+      roleA: [],
+      roleB: [],
+      setNumber: 1,
+      gameOver: false,
+      winner: null,
+      isTeamALeft: true,
+      switchedAt8: false,
+      timeoutsA: 0,
+      timeoutsB: 0,
+      subsA: 0,
+      subsB: 0,
+      subSlotsA: {},
+      subSlotsB: {},
+      setStartTime: '',
+      matchStartTime: '',
+      matchEndTime: '',
+      setResults: [],
+      logs: []
+    };
+
+    function VolleyballScoreSheet() {
+      // --- STATE: SETUP vs MATCH (MEMULIHKAN SESI TERAKHIR JIKA ADA) ---
+      const [isSetup, setIsSetup] = useState(
+        initialSavedSession && typeof initialSavedSession.isSetup === 'boolean'
+          ? initialSavedSession.isSetup
+          : true
+      );
+
+      // --- STATE: PENGATURAN AWAL ---
+      const [teamA, setTeamA] = useState(initialSavedSession?.teamA || 'Tim A');
+      const [teamB, setTeamB] = useState(initialSavedSession?.teamB || 'Tim B');
+      // Susunan awal: Posisi 1, 2, 3, 4, 5, 6
+      const [initialA, setInitialA] = useState(initialSavedSession?.initialA || ['1', '2', '3', '4', '5', '6']);
+      const [initialB, setInitialB] = useState(initialSavedSession?.initialB || ['1', '2', '3', '4', '5', '6']);
+      const [firstServe, setFirstServe] = useState(initialSavedSession?.firstServe || 'A');
+      const [isTeamALeftSetup, setIsTeamALeftSetup] = useState(
+        typeof initialSavedSession?.isTeamALeftSetup === 'boolean' ? initialSavedSession.isTeamALeftSetup : true
+      );
+      // Format Kemenangan: 2 = Best of 3 (Set 3 penentuan 15 poin), 3 = Best of 5 (Set 5 penentuan 15 poin)
+      const [setsToWin, setSetsToWin] = useState(initialSavedSession?.setsToWin || 2);
+
+      // --- STATE: PERTANDINGAN ---
+      const [matchState, setMatchState] = useState(
+        initialSavedSession?.matchState
+          ? { ...DEFAULT_MATCH_STATE, ...initialSavedSession.matchState }
+          : { ...DEFAULT_MATCH_STATE }
+      );
+      const [history, setHistory] = useState(Array.isArray(initialSavedSession?.history) ? initialSavedSession.history : []);
+
+      // --- STATE: DURASI SET REAL-TIME (DALAM DETIK) ---
+      const [setElapsedSeconds, setSetElapsedSeconds] = useState(
+        typeof initialSavedSession?.setElapsedSeconds === 'number' ? initialSavedSession.setElapsedSeconds : 0
+      );
+
+      // --- STATE: MODAL KONFIRMASI RESET PERTANDINGAN ---
+      const [showResetModal, setShowResetModal] = useState(false);
+
+      // --- STATE: INPUT POSISI BARU UNTUK SET BERIKUTNYA ---
+      const [showNextSetModal, setShowNextSetModal] = useState(false);
+      const [nextLineupA, setNextLineupA] = useState(['1', '2', '3', '4', '5', '6']);
+      const [nextLineupB, setNextLineupB] = useState(['1', '2', '3', '4', '5', '6']);
+      const [nextServe, setNextServe] = useState('A');
+      const [nextSetError, setNextSetError] = useState('');
+
+      // --- STATE: SUBSTITUSI PEMAIN ---
+      const [subModal, setSubModal] = useState({
+        isOpen: false,
+        team: null,
+        positionIndex: null,
+        roleId: null,
+        oldNumber: ''
+      });
+      const [subInput, setSubInput] = useState('');
+      const [subError, setSubError] = useState('');
+
+      // --- STATE: TIME OUT & COUNTDOWN 30 DETIK ---
+      const [timeoutModal, setTimeoutModal] = useState({
+        isOpen: false,
+        team: null,
+        timeLeft: 30,
+        isRunning: false
+      });
+
+      // --- STATE: CETAK PDF ---
+      const [showPrintHint, setShowPrintHint] = useState(false);
+      const [printError, setPrintError] = useState('');
+
+      // --- EFEK SIMPAN OTOMATIS KE LOCALSTORAGE ---
+      useEffect(() => {
+        try {
+          const payload = {
+            isSetup,
+            teamA,
+            teamB,
+            initialA,
+            initialB,
+            firstServe,
+            isTeamALeftSetup,
+            setsToWin,
+            matchState,
+            history: history.slice(-60),
+            setElapsedSeconds
+          };
+          window.localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+        } catch (err) {
+          // Abaikan jika penyimpanan browser penuh / dibatasi
+        }
+      }, [
+        isSetup,
+        teamA,
+        teamB,
+        initialA,
+        initialB,
+        firstServe,
+        isTeamALeftSetup,
+        setsToWin,
+        matchState,
+        history,
+        setElapsedSeconds
+      ]);
+
+      // --- EFEK MANIFEST PWA UNTUK INSTALASI ANDROID ---
+      useEffect(() => {
+        try {
+          if (!document.querySelector('link[rel="manifest"]')) {
+            const manifest = {
+              name: 'Score Sheet Bola Voli PBVSI',
+              short_name: 'Voli PBVSI',
+              display: 'standalone',
+              orientation: 'landscape',
+              background_color: '#0f172a',
+              theme_color: '#0f172a',
+              start_url: '.'
+            };
+            const blob = new Blob([JSON.stringify(manifest)], { type: 'application/manifest+json' });
+            const manifestUrl = URL.createObjectURL(blob);
+            const link = document.createElement('link');
+            link.rel = 'manifest';
+            link.href = manifestUrl;
+            document.head.appendChild(link);
+          }
+        } catch (err) {
+          // Abaikan jika browser membatasi blob manifest
+        }
+      }, []);
+
+      // --- HELPER FORMAT WAKTU ---
+      const formatDuration = (totalSeconds) => {
+        const secs = Math.max(0, Math.floor(totalSeconds || 0));
+        const hrs = Math.floor(secs / 3600);
+        const mins = Math.floor((secs % 3600) / 60);
+        const remSecs = secs % 60;
+        if (hrs > 0) {
+          return `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(remSecs).padStart(2, '0')}`;
+        }
+        return `${String(mins).padStart(2, '0')}:${String(remSecs).padStart(2, '0')}`;
+      };
+
+      const formatClockTime = (date = new Date()) => {
+        return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+      };
+
+      // --- ATURAN SET PENENTUAN (SET 3 untuk 2 Kemenangan, SET 5 untuk 3 Kemenangan) ---
+      const decidingSetNumber = setsToWin === 2 ? 3 : 5;
+      const maxTotalSets = setsToWin === 2 ? 3 : 5;
+      const currentTargetScore = matchState.setNumber === decidingSetNumber ? 15 : 25;
+      const isCurrentSetFinished =
+        (matchState.scoreA >= currentTargetScore && (matchState.scoreA - matchState.scoreB) >= 2) ||
+        (matchState.scoreB >= currentTargetScore && (matchState.scoreB - matchState.scoreA) >= 2);
+
+      // --- EFEK TIMER DURASI SET REAL-TIME ---
+      useEffect(() => {
+        if (isSetup || matchState.gameOver || isCurrentSetFinished) return;
+
+        const interval = setInterval(() => {
+          setSetElapsedSeconds((prev) => prev + 1);
+        }, 1000);
+
+        return () => clearInterval(interval);
+      }, [isSetup, matchState.gameOver, isCurrentSetFinished]);
+
+      // --- EFEK HITUNG MUNDUR TIME OUT ---
+      useEffect(() => {
+        let timer = null;
+        if (timeoutModal.isOpen && timeoutModal.isRunning && timeoutModal.timeLeft > 0) {
+          timer = setInterval(() => {
+            setTimeoutModal((prev) => {
+              if (prev.timeLeft <= 1) {
+                playBuzzer();
+                return { ...prev, timeLeft: 0, isRunning: false };
+              }
+              return { ...prev, timeLeft: prev.timeLeft - 1 };
+            });
+          }, 1000);
+        }
+        return () => {
+          if (timer) clearInterval(timer);
+        };
+      }, [timeoutModal.isOpen, timeoutModal.isRunning, timeoutModal.timeLeft]);
+
+      // Bunyi buzzer saat Time Out selesai
+      const playBuzzer = () => {
+        try {
+          const AudioCtx = window.AudioContext || window.webkitAudioContext;
+          if (!AudioCtx) return;
+          const ctx = new AudioCtx();
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = 'sawtooth';
+          osc.frequency.setValueAtTime(520, ctx.currentTime);
+          gain.gain.setValueAtTime(0.2, ctx.currentTime);
+          gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.8);
+          osc.connect(gain);
+          gain.connect(ctx.destination);
+          osc.start();
+          osc.stop(ctx.currentTime + 0.8);
+        } catch (err) {
+          // Abaikan jika browser memblokir audio
+        }
+      };
+
+      // --- RESET PERTANDINGAN KE SETUP ---
+      const confirmResetToSetup = () => {
+        try {
+          window.localStorage.removeItem(STORAGE_KEY);
+        } catch (err) {
+          // Abaikan
+        }
+        setMatchState({ ...DEFAULT_MATCH_STATE });
+        setHistory([]);
+        setSetElapsedSeconds(0);
+        setShowResetModal(false);
+        setShowNextSetModal(false);
+        setIsSetup(true);
+      };
+
+      // --- INISIALISASI PERTANDINGAN ---
+      const handleStartMatch = () => {
+        const nowTime = formatClockTime(new Date());
+        const cleanA = initialA.map((n, i) => (n && n.trim() ? n.trim() : String(i + 1)));
+        const cleanB = initialB.map((n, i) => (n && n.trim() ? n.trim() : String(i + 1)));
+        setInitialA(cleanA);
+        setInitialB(cleanB);
+
+        setMatchState({
+          scoreA: 0,
+          scoreB: 0,
+          setsA: 0,
+          setsB: 0,
+          serving: firstServe,
+          posA: [...cleanA],
+          posB: [...cleanB],
+          roleA: ['1', '2', '3', '4', '5', '6'],
+          roleB: ['1', '2', '3', '4', '5', '6'],
+          setNumber: 1,
+          gameOver: false,
+          winner: null,
+          isTeamALeft: isTeamALeftSetup,
+          switchedAt8: false,
+          timeoutsA: 0,
+          timeoutsB: 0,
+          subsA: 0,
+          subsB: 0,
+          subSlotsA: createInitialSubSlots(cleanA),
+          subSlotsB: createInitialSubSlots(cleanB),
+          setStartTime: nowTime,
+          matchStartTime: nowTime,
+          matchEndTime: '',
+          setResults: [],
+          logs: [{ set: 1, text: `Pertandingan Dimulai (${nowTime}) - Format ${setsToWin} Kemenangan`, type: 'info' }]
+        });
+        setSetElapsedSeconds(0);
+        setHistory([]);
+        setIsSetup(false);
+      };
+
+      // --- LOGIKA ROTASI SEARAH JARUM JAM ---
+      const rotatePositions = (posArray) => {
+        return [
+          posArray[1],
+          posArray[2],
+          posArray[3],
+          posArray[4],
+          posArray[5],
+          posArray[0]
+        ];
+      };
+
+      // --- LOGIKA PENAMBAHAN POIN ---
+      const addPoint = (team) => {
+        if (matchState.gameOver || isCurrentSetFinished) return;
+
+        setHistory((prev) => [...prev, { ...matchState }]);
+
+        let newState = { ...matchState };
+
+        if (team === 'A') {
+          newState.scoreA += 1;
+          if (newState.serving === 'B') {
+            newState.posA = rotatePositions(newState.posA);
+            newState.roleA = rotatePositions(newState.roleA);
+            newState.serving = 'A';
+          }
+        } else {
+          newState.scoreB += 1;
+          if (newState.serving === 'A') {
+            newState.posB = rotatePositions(newState.posB);
+            newState.roleB = rotatePositions(newState.roleB);
+            newState.serving = 'B';
+          }
+        }
+
+        const scorer = team === 'A' ? teamA : teamB;
+        newState.logs = [
+          ...newState.logs,
+          {
+            set: newState.setNumber,
+            text: `Poin ${scorer} (${newState.scoreA} - ${newState.scoreB})`,
+            type: 'point'
+          }
+        ];
+
+        // PERATURAN TIE-BREAK: Tukar lapangan di Set Penentuan (Set 3 atau Set 5) saat salah satu tim mencapai skor 8
+        if (
+          newState.setNumber === decidingSetNumber &&
+          !newState.switchedAt8 &&
+          (newState.scoreA === 8 || newState.scoreB === 8)
+        ) {
+          newState.isTeamALeft = !newState.isTeamALeft;
+          newState.switchedAt8 = true;
+          newState.logs = [
+            ...newState.logs,
+            {
+              set: newState.setNumber,
+              text: `Pindah Lapangan Otomatis di Skor 8 (${newState.scoreA} - ${newState.scoreB})`,
+              type: 'info'
+            }
+          ];
+        }
+
+        // Cek kemenangan set
+        const targetScore = newState.setNumber === decidingSetNumber ? 15 : 25;
+        const isSetWonA = newState.scoreA >= targetScore && (newState.scoreA - newState.scoreB) >= 2;
+        const isSetWonB = newState.scoreB >= targetScore && (newState.scoreB - newState.scoreA) >= 2;
+
+        if (isSetWonA || isSetWonB) {
+          const endTime = formatClockTime(new Date());
+          const setWinnerKey = isSetWonA ? 'A' : 'B';
+          const setWinnerName = isSetWonA ? teamA : teamB;
+
+          const completedSetRecord = {
+            setNumber: newState.setNumber,
+            scoreA: newState.scoreA,
+            scoreB: newState.scoreB,
+            timeoutsA: newState.timeoutsA,
+            timeoutsB: newState.timeoutsB,
+            subsA: newState.subsA,
+            subsB: newState.subsB,
+            subSlotsA: JSON.parse(JSON.stringify(newState.subSlotsA || {})),
+            subSlotsB: JSON.parse(JSON.stringify(newState.subSlotsB || {})),
+            durationSeconds: setElapsedSeconds,
+            startTime: newState.setStartTime,
+            endTime: endTime,
+            winner: setWinnerKey
+          };
+
+          newState.setResults = [
+            ...newState.setResults.filter((s) => s.setNumber !== newState.setNumber),
+            completedSetRecord
+          ];
+
+          if (isSetWonA) {
+            newState.setsA += 1;
+          } else {
+            newState.setsB += 1;
+          }
+
+          newState.logs = [
+            ...newState.logs,
+            {
+              set: newState.setNumber,
+              text: `Set ${newState.setNumber} Dimenangkan oleh ${setWinnerName} (Durasi ${formatDuration(setElapsedSeconds)})`,
+              type: 'set-win'
+            }
+          ];
+
+          if (newState.setsA === setsToWin || newState.setsB === setsToWin) {
+            newState.gameOver = true;
+            newState.winner = setWinnerName;
+            newState.matchEndTime = endTime;
+            newState.logs = [
+              ...newState.logs,
+              {
+                set: newState.setNumber,
+                text: `PERTANDINGAN DIMENANGKAN OLEH ${setWinnerName}`,
+                type: 'match-win'
+              }
+            ];
+          }
+        }
+
+        setMatchState(newState);
+      };
+
+      // --- BUKA MODAL INPUT POSISI BARU UNTUK SET BERIKUTNYA ---
+      const openNextSetModal = () => {
+        const defaultNextServe = matchState.setNumber % 2 !== 0 ? (firstServe === 'A' ? 'B' : 'A') : firstServe;
+        setNextLineupA([...initialA]);
+        setNextLineupB([...initialB]);
+        setNextServe(defaultNextServe);
+        setNextSetError('');
+        setShowNextSetModal(true);
+      };
+
+      // --- LANJUT KE SET BERIKUTNYA DENGAN POSISI BARU ---
+      const startNextSet = () => {
+        const cleanA = nextLineupA.map((n) => n.trim());
+        const cleanB = nextLineupB.map((n) => n.trim());
+
+        if (cleanA.some((n) => !n) || cleanB.some((n) => !n)) {
+          setNextSetError('Semua 6 posisi (P1–P6) untuk kedua tim wajib diisi.');
+          return;
+        }
+        if (new Set(cleanA).size !== 6) {
+          setNextSetError(`Nomor punggung pada susunan ${teamA} tidak boleh ada yang kembar.`);
+          return;
+        }
+        if (new Set(cleanB).size !== 6) {
+          setNextSetError(`Nomor punggung pada susunan ${teamB} tidak boleh ada yang kembar.`);
+          return;
+        }
+
+        const nowTime = formatClockTime(new Date());
+        setHistory((prev) => [...prev, { ...matchState }]);
+        setInitialA(cleanA);
+        setInitialB(cleanB);
+        setMatchState({
+          ...matchState,
+          scoreA: 0,
+          scoreB: 0,
+          setNumber: matchState.setNumber + 1,
+          posA: [...cleanA],
+          posB: [...cleanB],
+          roleA: ['1', '2', '3', '4', '5', '6'],
+          roleB: ['1', '2', '3', '4', '5', '6'],
+          serving: nextServe,
+          isTeamALeft: !matchState.isTeamALeft,
+          switchedAt8: false,
+          timeoutsA: 0,
+          timeoutsB: 0,
+          subsA: 0,
+          subsB: 0,
+          subSlotsA: createInitialSubSlots(cleanA),
+          subSlotsB: createInitialSubSlots(cleanB),
+          setStartTime: nowTime,
+          logs: [
+            ...matchState.logs,
+            { set: matchState.setNumber + 1, text: `Mulai Set ${matchState.setNumber + 1} (${nowTime}) dengan Posisi Baru`, type: 'info' }
+          ]
+        });
+        setSetElapsedSeconds(0);
+        setShowNextSetModal(false);
+        setNextSetError('');
+      };
+
+      // --- TUKAR SERVIS AWAL ---
+      const toggleInitialServe = () => {
+        if (matchState.scoreA === 0 && matchState.scoreB === 0) {
+          setMatchState({
+            ...matchState,
+            serving: matchState.serving === 'A' ? 'B' : 'A'
+          });
+        }
+      };
+
+      // --- UNDO ---
+      const undo = () => {
+        if (history.length === 0) return;
+        const previousState = history[history.length - 1];
+        setMatchState(previousState);
+        setHistory(history.slice(0, -1));
+      };
+
+      // --- LOGIKA TIME OUT ---
+      const startTimeout = (teamKey) => {
+        if (matchState.gameOver || isCurrentSetFinished || timeoutModal.isOpen) return;
+
+        const usedTimeouts = teamKey === 'A' ? matchState.timeoutsA : matchState.timeoutsB;
+        if (usedTimeouts >= 2) return;
+
+        setHistory((prev) => [...prev, { ...matchState }]);
+
+        const newState = { ...matchState };
+        const teamName = teamKey === 'A' ? teamA : teamB;
+
+        if (teamKey === 'A') {
+          newState.timeoutsA += 1;
+        } else {
+          newState.timeoutsB += 1;
+        }
+
+        const toCount = teamKey === 'A' ? newState.timeoutsA : newState.timeoutsB;
+        newState.logs = [
+          ...newState.logs,
+          {
+            set: newState.setNumber,
+            text: `Time Out #${toCount} ${teamName} (Skor ${newState.scoreA} - ${newState.scoreB})`,
+            type: 'timeout'
+          }
+        ];
+
+        setMatchState(newState);
+        setTimeoutModal({
+          isOpen: true,
+          team: teamKey,
+          timeLeft: 30,
+          isRunning: true
+        });
+      };
+
+      const toggleTimeoutPause = () => {
+        setTimeoutModal((prev) => ({
+          ...prev,
+          isRunning: prev.timeLeft > 0 ? !prev.isRunning : false
+        }));
+      };
+
+      const closeTimeoutModal = () => {
+        setTimeoutModal({
+          isOpen: false,
+          team: null,
+          timeLeft: 30,
+          isRunning: false
+        });
+      };
+
+      // --- CETAK PDF PBVSI ---
+      const handlePrint = () => {
+        setPrintError('');
+        setShowPrintHint(true);
+
+        if (typeof window !== 'undefined' && window.html2pdf) {
+          generatePDF();
+        } else {
+          setShowPrintHint(false);
+          setPrintError('Modul PDF belum siap. Pastikan perangkat terhubung ke internet lalu muat ulang halaman.');
+        }
+      };
+
+      const generatePDF = () => {
+        const element = document.getElementById('pbvsi-scoresheet');
+        const opt = {
+          margin: 0.12,
+          filename: `Scoresheet_PBVSI_${teamA}_vs_${teamB}.pdf`,
+          image: { type: 'jpeg', quality: 0.98 },
+          html2canvas: { scale: 2, logging: false },
+          jsPDF: { unit: 'in', format: 'a4', orientation: 'landscape' }
+        };
+
+        window.html2pdf().set(opt).from(element).save().then(() => {
+          setShowPrintHint(false);
+        }).catch((err) => {
+          console.error(err);
+          setShowPrintHint(false);
+          setPrintError('Gagal mengunduh PDF. Silakan coba lagi.');
+        });
+      };
+
+      // --- SUBSTITUSI PEMAIN (ATURAN RESMI PBVSI: MAKS 6x/SET & 2x ORANG YANG SAMA) ---
+      const openSubModal = (team, positionIndex = null) => {
+        if (matchState.gameOver || isCurrentSetFinished) return;
+        setSubError('');
+
+        if (positionIndex !== null) {
+          const posArr = team === 'A' ? matchState.posA : matchState.posB;
+          const roleArr = team === 'A' ? matchState.roleA : matchState.roleB;
+          const slots = team === 'A' ? matchState.subSlotsA : matchState.subSlotsB;
+          const roleId = roleArr[positionIndex];
+          const slotData = slots[roleId] || { starter: posArr[positionIndex], subPlayer: '', count: 0 };
+
+          setSubModal({
+            isOpen: true,
+            team,
+            positionIndex,
+            roleId,
+            oldNumber: posArr[positionIndex]
+          });
+          // Jika sudah 1x diganti, otomatis isi nomor pemain awal untuk masuk kembali
+          setSubInput(slotData.count === 1 ? slotData.starter : '');
+        } else {
+          setSubModal({
+            isOpen: true,
+            team,
+            positionIndex: null,
+            roleId: null,
+            oldNumber: ''
+          });
+          setSubInput('');
+        }
+      };
+
+      const selectPlayerForSub = (positionIndex) => {
+        const team = subModal.team;
+        const posArr = team === 'A' ? matchState.posA : matchState.posB;
+        const roleArr = team === 'A' ? matchState.roleA : matchState.roleB;
+        const slots = team === 'A' ? matchState.subSlotsA : matchState.subSlotsB;
+        const roleId = roleArr[positionIndex];
+        const slotData = slots[roleId] || { starter: posArr[positionIndex], subPlayer: '', count: 0 };
+
+        setSubError('');
+        setSubModal((prev) => ({
+          ...prev,
+          positionIndex,
+          roleId,
+          oldNumber: posArr[positionIndex]
+        }));
+        setSubInput(slotData.count === 1 ? slotData.starter : '');
+      };
+
+      const closeSubModal = () => {
+        setSubModal({ isOpen: false, team: null, positionIndex: null, roleId: null, oldNumber: '' });
+        setSubInput('');
+        setSubError('');
+      };
+
+      const confirmSubstitution = () => {
+        const team = subModal.team;
+        const posIdx = subModal.positionIndex;
+        const roleId = subModal.roleId;
+        const incomingNum = subInput.trim();
+
+        if (posIdx === null || !roleId) {
+          setSubError('Silakan pilih pemain di lapangan yang akan keluar terlebih dahulu.');
+          return;
+        }
+        if (!incomingNum) {
+          setSubError('Masukkan nomor punggung pemain yang masuk.');
+          return;
+        }
+
+        const isA = team === 'A';
+        const subsUsed = isA ? matchState.subsA : matchState.subsB;
+        if (subsUsed >= 6) {
+          setSubError('Batas maksimal 6 kali pergantian pemain dalam satu set sudah tercapai (Aturan PBVSI).');
+          return;
+        }
+
+        const currentPosArr = isA ? matchState.posA : matchState.posB;
+        const currentSlots = isA ? matchState.subSlotsA : matchState.subSlotsB;
+        const slot = currentSlots[roleId] || {
+          starter: currentPosArr[posIdx],
+          subPlayer: '',
+          count: 0,
+          scoreOut: '',
+          scoreIn: ''
+        };
+
+        if (slot.count >= 2) {
+          setSubError(`Posisi ini sudah mencapai batas 2x pergantian dengan pasangan #${slot.starter} & #${slot.subPlayer}.`);
+          return;
+        }
+
+        if (slot.count === 0) {
+          if (currentPosArr.includes(incomingNum)) {
+            setSubError(`Pemain No. ${incomingNum} sedang berada di lapangan.`);
+            return;
+          }
+          const alreadyUsedInOtherSlot = Object.entries(currentSlots).some(
+            ([otherRole, s]) => otherRole !== roleId && (s.starter === incomingNum || s.subPlayer === incomingNum)
+          );
+          if (alreadyUsedInOtherSlot) {
+            setSubError(`Pemain No. ${incomingNum} sudah terdaftar di pasangan posisi lain pada set ini.`);
+            return;
+          }
+        } else if (slot.count === 1) {
+          if (incomingNum !== slot.starter) {
+            setSubError(`Aturan PBVSI: Hanya pemain awal No. ${slot.starter} yang boleh masuk kembali di posisi ini.`);
+            return;
+          }
+        }
+
+        // Format skor saat pergantian (skor tim yang mengganti : skor lawan)
+        const teamScore = isA ? matchState.scoreA : matchState.scoreB;
+        const oppScore = isA ? matchState.scoreB : matchState.scoreA;
+        const scoreStamp = `${teamScore}:${oppScore}`;
+
+        setHistory((prev) => [...prev, { ...matchState }]);
+
+        const newPosArr = [...currentPosArr];
+        newPosArr[posIdx] = incomingNum;
+
+        const updatedSlots = {
+          ...currentSlots,
+          [roleId]: {
+            ...slot,
+            subPlayer: slot.count === 0 ? incomingNum : slot.subPlayer,
+            count: slot.count + 1,
+            scoreOut: slot.count === 0 ? scoreStamp : slot.scoreOut,
+            scoreIn: slot.count === 1 ? scoreStamp : slot.scoreIn
+          }
+        };
+
+        const teamName = isA ? teamA : teamB;
+        const newState = {
+          ...matchState,
+          posA: isA ? newPosArr : matchState.posA,
+          posB: !isA ? newPosArr : matchState.posB,
+          subsA: isA ? matchState.subsA + 1 : matchState.subsA,
+          subsB: !isA ? matchState.subsB + 1 : matchState.subsB,
+          subSlotsA: isA ? updatedSlots : matchState.subSlotsA,
+          subSlotsB: !isA ? updatedSlots : matchState.subSlotsB,
+          logs: [
+            ...matchState.logs,
+            {
+              set: matchState.setNumber,
+              text: `Ganti #${subsUsed + 1} ${teamName} (Skor ${matchState.scoreA}-${matchState.scoreB}): Keluar #${subModal.oldNumber} -> Masuk #${incomingNum}`,
+              type: 'sub'
+            }
+          ]
+        };
+
+        setMatchState(newState);
+        closeSubModal();
+      };
+
+      // --- RENDER TAMPILAN SETUP ---
+      if (isSetup) {
+        return (
+          <div className="min-h-screen bg-slate-100 flex items-center justify-center p-4 font-sans text-slate-800 overflow-y-auto">
+            <div className="bg-white p-6 md:p-8 rounded-2xl shadow-xl w-full max-w-4xl border-t-8 border-blue-600 my-4">
+              <h1 className="text-2xl md:text-3xl font-bold text-center mb-2 text-slate-800 uppercase tracking-wider">Setup Pertandingan</h1>
+              <p className="text-center text-slate-500 mb-6 text-sm">Sistem Score Sheet Resmi PBVSI</p>
+
+              {/* PILIH FORMAT KEMENANGAN (2 KEMENANGAN vs 3 KEMENANGAN) */}
+              <div className="mb-6 bg-emerald-50 p-4 md:p-5 rounded-xl border border-emerald-200 text-center">
+                <label className="block text-sm font-bold text-emerald-900 mb-2 uppercase tracking-wide">
+                  Format Pertandingan
+                </label>
+                <div className="flex flex-col sm:flex-row justify-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setSetsToWin(2)}
+                    className={`px-5 py-2.5 rounded-xl font-bold text-sm transition-all border-2 ${
+                      setsToWin === 2
+                        ? 'bg-emerald-600 text-white border-emerald-700 shadow-md'
+                        : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-50'
+                    }`}
+                  >
+                    2 Kemenangan (Best of 3)
+                    <span className="block text-[11px] font-normal opacity-90">
+                      Set 3 Penentuan: 15 Poin &amp; Tukar Lapangan di Skor 8
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSetsToWin(3)}
+                    className={`px-5 py-2.5 rounded-xl font-bold text-sm transition-all border-2 ${
+                      setsToWin === 3
+                        ? 'bg-emerald-600 text-white border-emerald-700 shadow-md'
+                        : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-50'
+                    }`}
+                  >
+                    3 Kemenangan (Best of 5)
+                    <span className="block text-[11px] font-normal opacity-90">
+                      Set 5 Penentuan: 15 Poin &amp; Tukar Lapangan di Skor 8
+                    </span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid md:grid-cols-2 gap-6 md:gap-10">
+                {/* SETUP TIM A */}
+                <div className="space-y-4 bg-blue-50 p-5 rounded-xl border border-blue-100">
+                  <h2 className="text-lg font-semibold text-blue-700 border-b border-blue-200 pb-2">Data Tim A</h2>
+                  <div>
+                    <label className="block text-sm font-medium text-slate-600 mb-1">Nama Tim</label>
+                    <input
+                      type="text"
+                      value={teamA}
+                      onChange={(e) => setTeamA(e.target.value)}
+                      className="w-full p-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-sm font-medium text-slate-600 mb-2">Lineup Awal (No. Punggung)</label>
+                    <div className="grid grid-cols-2 gap-2 text-xs text-center font-medium text-slate-500 mb-1">
+                      <div>Posisi Belakang</div>
+                      <div>Posisi Depan (Net)</div>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div className="flex flex-col gap-2">
+                        <input type="text" placeholder="Pos 5" value={initialA[4]} onChange={(e) => { const n = [...initialA]; n[4] = e.target.value; setInitialA(n); }} className="p-2 border rounded-lg text-center" />
+                        <input type="text" placeholder="Pos 6" value={initialA[5]} onChange={(e) => { const n = [...initialA]; n[5] = e.target.value; setInitialA(n); }} className="p-2 border rounded-lg text-center" />
+                        <input type="text" placeholder="Pos 1 (Serve)" value={initialA[0]} onChange={(e) => { const n = [...initialA]; n[0] = e.target.value; setInitialA(n); }} className="p-2 border rounded-lg text-center bg-blue-100 border-blue-300 font-bold" />
+                      </div>
+                      <div className="flex flex-col gap-2">
+                        <input type="text" placeholder="Pos 4" value={initialA[3]} onChange={(e) => { const n = [...initialA]; n[3] = e.target.value; setInitialA(n); }} className="p-2 border rounded-lg text-center" />
+                        <input type="text" placeholder="Pos 3" value={initialA[2]} onChange={(e) => { const n = [...initialA]; n[2] = e.target.value; setInitialA(n); }} className="p-2 border rounded-lg text-center" />
+                        <input type="text" placeholder="Pos 2" value={initialA[1]} onChange={(e) => { const n = [...initialA]; n[1] = e.target.value; setInitialA(n); }} className="p-2 border rounded-lg text-center" />
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* SETUP TIM B */}
+                <div className="space-y-4 bg-red-50 p-5 rounded-xl border border-red-100">
+                  <h2 className="text-lg font-semibold text-red-700 border-b border-red-200 pb-2">Data Tim B</h2>
+                  <div>
+                    <label className="block text-sm font-medium text-slate-600 mb-1">Nama Tim</label>
+                    <input
+                      type="text"
+                      value={teamB}
+                      onChange={(e) => setTeamB(e.target.value)}
+                      className="w-full p-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-red-500 outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-sm font-medium text-slate-600 mb-2">Lineup Awal (No. Punggung)</label>
+                    <div className="grid grid-cols-2 gap-2 text-xs text-center font-medium text-slate-500 mb-1">
+                      <div>Posisi Depan (Net)</div>
+                      <div>Posisi Belakang</div>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div className="flex flex-col gap-2">
+                        <input type="text" placeholder="Pos 2" value={initialB[1]} onChange={(e) => { const n = [...initialB]; n[1] = e.target.value; setInitialB(n); }} className="p-2 border rounded-lg text-center" />
+                        <input type="text" placeholder="Pos 3" value={initialB[2]} onChange={(e) => { const n = [...initialB]; n[2] = e.target.value; setInitialB(n); }} className="p-2 border rounded-lg text-center" />
+                        <input type="text" placeholder="Pos 4" value={initialB[3]} onChange={(e) => { const n = [...initialB]; n[3] = e.target.value; setInitialB(n); }} className="p-2 border rounded-lg text-center" />
+                      </div>
+                      <div className="flex flex-col gap-2">
+                        <input type="text" placeholder="Pos 1 (Serve)" value={initialB[0]} onChange={(e) => { const n = [...initialB]; n[0] = e.target.value; setInitialB(n); }} className="p-2 border rounded-lg text-center bg-red-100 border-red-300 font-bold" />
+                        <input type="text" placeholder="Pos 6" value={initialB[5]} onChange={(e) => { const n = [...initialB]; n[5] = e.target.value; setInitialB(n); }} className="p-2 border rounded-lg text-center" />
+                        <input type="text" placeholder="Pos 5" value={initialB[4]} onChange={(e) => { const n = [...initialB]; n[4] = e.target.value; setInitialB(n); }} className="p-2 border rounded-lg text-center" />
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="mt-6 bg-slate-50 p-4 rounded-xl border border-slate-200 text-center">
+                <label className="block text-sm font-semibold text-slate-700 mb-3">Tim Mana yang Servis Pertama?</label>
+                <div className="flex justify-center space-x-4">
+                  <button
+                    type="button"
+                    onClick={() => setFirstServe('A')}
+                    className={`px-6 py-2 rounded-full font-bold transition-colors ${firstServe === 'A' ? 'bg-blue-600 text-white shadow-md' : 'bg-white text-slate-500 border border-slate-300 hover:bg-slate-100'}`}
+                  >
+                    {teamA}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setFirstServe('B')}
+                    className={`px-6 py-2 rounded-full font-bold transition-colors ${firstServe === 'B' ? 'bg-red-600 text-white shadow-md' : 'bg-white text-slate-500 border border-slate-300 hover:bg-slate-100'}`}
+                  >
+                    {teamB}
+                  </button>
+                </div>
+              </div>
+
+              <div className="mt-4 bg-slate-50 p-4 rounded-xl border border-slate-200 text-center">
+                <label className="block text-sm font-semibold text-slate-700 mb-3">Posisi Lapangan Awal</label>
+                <div className="flex justify-center items-center space-x-3">
+                  <div className={`px-4 py-2 rounded-lg font-bold border text-sm ${isTeamALeftSetup ? 'bg-blue-100 text-blue-700 border-blue-300' : 'bg-red-100 text-red-700 border-red-300'}`}>
+                    Kiri: {isTeamALeftSetup ? teamA : teamB}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setIsTeamALeftSetup(!isTeamALeftSetup)}
+                    className="bg-slate-200 hover:bg-slate-300 text-slate-700 p-2 rounded-full shadow transition-transform hover:scale-110 active:scale-95"
+                    title="Tukar Posisi Lapangan"
+                  >
+                    <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m3 16 4 4 4-4"/><path d="M7 20V4"/><path d="m21 8-4-4-4 4"/><path d="M17 4v16"/></svg>
+                  </button>
+                  <div className={`px-4 py-2 rounded-lg font-bold border text-sm ${!isTeamALeftSetup ? 'bg-blue-100 text-blue-700 border-blue-300' : 'bg-red-100 text-red-700 border-red-300'}`}>
+                    Kanan: {!isTeamALeftSetup ? teamA : teamB}
+                  </div>
+                </div>
+              </div>
+
+              <div className="mt-6 flex justify-center">
+                <button
+                  type="button"
+                  onClick={handleStartMatch}
+                  className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-3.5 px-10 rounded-full shadow-xl transition-transform transform hover:scale-105 active:scale-95 text-base md:text-lg"
+                >
+                  MULAI PERTANDINGAN
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      }
+
+      const isSetFinished = isCurrentSetFinished;
+
+      // --- HELPER DATA SET UNTUK LAPORAN PDF ---
+      const getSetReportData = (setNum) => {
+        const finished = matchState.setResults.find((s) => s.setNumber === setNum);
+        if (finished) {
+          return { ...finished, played: true };
+        }
+        if (setNum === matchState.setNumber) {
+          return {
+            setNumber: setNum,
+            scoreA: matchState.scoreA,
+            scoreB: matchState.scoreB,
+            timeoutsA: matchState.timeoutsA,
+            timeoutsB: matchState.timeoutsB,
+            subsA: matchState.subsA,
+            subsB: matchState.subsB,
+            subSlotsA: matchState.subSlotsA || {},
+            subSlotsB: matchState.subSlotsB || {},
+            durationSeconds: setElapsedSeconds,
+            startTime: matchState.setStartTime,
+            endTime: isSetFinished ? formatClockTime(new Date()) : 'Live',
+            winner: null,
+            played: true
+          };
+        }
+        return {
+          setNumber: setNum,
+          scoreA: 0,
+          scoreB: 0,
+          timeoutsA: 0,
+          timeoutsB: 0,
+          subsA: 0,
+          subsB: 0,
+          subSlotsA: {},
+          subSlotsB: {},
+          durationSeconds: 0,
+          startTime: '',
+          endTime: '',
+          winner: null,
+          played: false
+        };
+      };
+
+      const setNumbersList = Array.from({ length: maxTotalSets }, (_, i) => i + 1);
+      const allSetsReport = setNumbersList.map((n) => getSetReportData(n));
+      const totalsReport = allSetsReport.reduce(
+        (acc, s) => {
+          if (!s.played) return acc;
+          return {
+            scoreA: acc.scoreA + s.scoreA,
+            scoreB: acc.scoreB + s.scoreB,
+            timeoutsA: acc.timeoutsA + s.timeoutsA,
+            timeoutsB: acc.timeoutsB + s.timeoutsB,
+            subsA: acc.subsA + s.subsA,
+            subsB: acc.subsB + s.subsB,
+            durationSeconds: acc.durationSeconds + s.durationSeconds
+          };
+        },
+        { scoreA: 0, scoreB: 0, timeoutsA: 0, timeoutsB: 0, subsA: 0, subsB: 0, durationSeconds: 0 }
+      );
+
+      // --- RENDER HELPERS ---
+      const leftTeamKey = matchState.isTeamALeft ? 'A' : 'B';
+      const rightTeamKey = matchState.isTeamALeft ? 'B' : 'A';
+
+      const leftPos = leftTeamKey === 'A' ? matchState.posA : matchState.posB;
+      const rightPos = rightTeamKey === 'A' ? matchState.posA : matchState.posB;
+
+      const leftRole = leftTeamKey === 'A' ? matchState.roleA : matchState.roleB;
+      const rightRole = rightTeamKey === 'A' ? matchState.roleA : matchState.roleB;
+
+      const renderScorePanel = (teamKey) => {
+        const isA = teamKey === 'A';
+        const teamName = isA ? teamA : teamB;
+        const score = isA ? matchState.scoreA : matchState.scoreB;
+        const sets = isA ? matchState.setsA : matchState.setsB;
+        const timeoutsUsed = isA ? matchState.timeoutsA : matchState.timeoutsB;
+        const timeoutsLeft = Math.max(0, 2 - timeoutsUsed);
+        const subsUsed = isA ? matchState.subsA : matchState.subsB;
+        const borderColor = isA ? 'border-blue-500 bg-blue-900/30' : 'border-red-500 bg-red-900/30';
+        const textColor = isA ? 'text-blue-400' : 'text-red-400';
+        const servingColor = isA ? 'bg-blue-500' : 'bg-red-500';
+        const toBtnColor = isA
+          ? 'bg-blue-700/80 hover:bg-blue-600 border-blue-400/50'
+          : 'bg-red-700/80 hover:bg-red-600 border-red-400/50';
+
+        return (
+          <div className={`flex flex-col items-center justify-center flex-1 p-1 md:p-3 landscape:p-1 landscape:md:p-2 rounded-xl border-2 transition-colors ${matchState.serving === teamKey ? borderColor : 'border-transparent'}`}>
+            <div className="flex items-center justify-center gap-1.5 w-full">
+              <h2 className={`text-sm md:text-2xl landscape:text-xs landscape:md:text-xl font-bold ${textColor} truncate text-center`}>{teamName}</h2>
+              {matchState.serving === teamKey && (
+                <span className={`${servingColor} text-white text-[8px] md:text-[10px] landscape:text-[7px] px-1.5 py-0.5 rounded-full font-bold animate-pulse shrink-0`}>
+                  SERVIS
+                </span>
+              )}
+            </div>
+            <div className="text-4xl md:text-7xl landscape:text-3xl landscape:md:text-5xl font-black tracking-tighter leading-none mt-1 landscape:mt-0">{score}</div>
+            <div className="flex items-center justify-center gap-1.5 md:gap-2.5 mt-1 md:mt-2 landscape:mt-0.5 flex-wrap">
+              <div className="text-slate-400 font-medium text-[10px] md:text-sm landscape:text-[9px]">
+                SET: <span className="text-white text-xs md:text-lg landscape:text-xs font-bold">{sets}/{setsToWin}</span>
+              </div>
+
+              {/* TOMBOL & INDIKATOR TIME OUT (2 KESEMPATAN PER SET) */}
+              <button
+                type="button"
+                onClick={() => startTimeout(teamKey)}
+                disabled={timeoutsLeft === 0 || isSetFinished || matchState.gameOver}
+                className={`flex items-center gap-1 px-2 py-0.5 md:px-2.5 md:py-1 rounded-full border text-[9px] md:text-xs landscape:text-[9px] font-bold transition-all active:scale-95 ${
+                  timeoutsLeft === 0 || isSetFinished || matchState.gameOver
+                    ? 'bg-slate-700/60 text-slate-400 border-slate-600 cursor-not-allowed'
+                    : `${toBtnColor} text-white shadow`
+                }`}
+                title={`Time Out ${teamName} (Sisa ${timeoutsLeft} dari 2)`}
+              >
+                <span>⏱ TO</span>
+                <span className="flex gap-0.5 ml-0.5">
+                  {[0, 1].map((idx) => (
+                    <span
+                      key={idx}
+                      className={`w-1.5 h-1.5 md:w-2 md:h-2 rounded-full ${idx < timeoutsLeft ? 'bg-amber-300' : 'bg-slate-500/60'}`}
+                    />
+                  ))}
+                </span>
+              </button>
+
+              {/* TOMBOL PERGANTIAN PEMAIN (MAKS 6x PER SET) */}
+              <button
+                type="button"
+                onClick={() => openSubModal(teamKey, null)}
+                disabled={isSetFinished || matchState.gameOver}
+                className={`flex items-center gap-1 px-2 py-0.5 md:px-2.5 md:py-1 rounded-full border text-[9px] md:text-xs landscape:text-[9px] font-bold transition-all active:scale-95 ${
+                  subsUsed >= 6 || isSetFinished || matchState.gameOver
+                    ? 'bg-slate-700/60 text-slate-400 border-slate-600'
+                    : 'bg-amber-500 hover:bg-amber-400 text-slate-950 border-amber-300 shadow'
+                }`}
+                title={`Pergantian Pemain ${teamName} (${subsUsed}/6 di Set ini)`}
+              >
+                <span>⇄ Ganti</span>
+                <span className="font-mono">({subsUsed}/6)</span>
+              </button>
+            </div>
+          </div>
+        );
+      };
+
+      const renderAddPointBtn = (teamKey) => {
+        const isA = teamKey === 'A';
+        const teamName = isA ? teamA : teamB;
+        const bgColors = isA
+          ? 'bg-blue-600 hover:bg-blue-500 shadow-[0_4px_0_rgb(29,78,216)] md:shadow-[0_8px_0_rgb(29,78,216)] hover:shadow-[0_2px_0_rgb(29,78,216)] md:hover:shadow-[0_4px_0_rgb(29,78,216)]'
+          : 'bg-red-600 hover:bg-red-500 shadow-[0_4px_0_rgb(185,28,28)] md:shadow-[0_8px_0_rgb(185,28,28)] hover:shadow-[0_2px_0_rgb(185,28,28)] md:hover:shadow-[0_4px_0_rgb(185,28,28)]';
+
+        return (
+          <button
+            type="button"
+            onClick={() => addPoint(teamKey)}
+            disabled={isSetFinished || matchState.gameOver}
+            className={`flex-1 text-white font-black text-sm md:text-2xl py-3 md:py-6 landscape:py-2 landscape:md:py-4 rounded-xl transition-all active:shadow-none active:translate-y-1 md:active:translate-y-2 hover:translate-y-0.5 md:hover:translate-y-1 disabled:opacity-50 disabled:cursor-not-allowed ${bgColors}`}
+          >
+            + POIN {teamName}
+          </button>
+        );
+      };
+
+      // --- RENDER MATCH VIEW ---
+      return (
+        <div className="h-screen w-screen bg-slate-900 text-white flex flex-col font-sans select-none overflow-hidden">
+
+          {/* PESAN PROSES PDF */}
+          {showPrintHint && (
+            <div className="fixed top-4 left-1/2 -translate-x-1/2 bg-blue-600 text-white px-6 py-4 rounded-xl shadow-2xl z-[100] text-sm md:text-base font-bold text-center border-2 border-white w-[90%] max-w-md animate-pulse">
+              ⏳ Memproses file PDF PBVSI... <br />
+              <span className="text-xs font-normal">Mohon tunggu sebentar, file akan otomatis diunduh.</span>
+            </div>
+          )}
+
+          {/* PESAN ERROR PDF */}
+          {printError && (
+            <div className="fixed top-4 left-1/2 -translate-x-1/2 bg-red-600 text-white px-5 py-3 rounded-xl shadow-2xl z-[100] text-xs md:text-sm font-bold text-center border-2 border-white w-[90%] max-w-md flex items-center justify-between gap-3">
+              <span>⚠️ {printError}</span>
+              <button type="button" onClick={() => setPrintError('')} className="bg-white/20 hover:bg-white/30 px-2 py-0.5 rounded text-xs">Tutup</button>
+            </div>
+          )}
+
+          {/* HEADER / SCOREBOARD */}
+          <header className="bg-slate-800 shadow-lg border-b border-slate-700 p-2 md:p-4 landscape:p-1 landscape:md:p-2 shrink-0">
+            <div className="max-w-6xl mx-auto flex flex-row justify-between items-center gap-2 md:gap-4">
+
+              {/* KIRI SCORE */}
+              {renderScorePanel(leftTeamKey)}
+
+              {/* INFO TENGAH */}
+              <div className="flex flex-col items-center justify-center flex-none px-1.5 md:px-6 landscape:px-2">
+                <div className="flex items-center gap-1.5 mb-0.5 landscape:mb-0">
+                  <span className="text-slate-400 font-bold uppercase tracking-widest text-[10px] md:text-sm landscape:text-[9px]">
+                    Set {matchState.setNumber}
+                  </span>
+                  <span className="bg-slate-900/80 border border-slate-600 text-emerald-400 font-mono font-bold text-[10px] md:text-xs landscape:text-[9px] px-1.5 py-0.5 rounded-md tabular-nums">
+                    ⏱ {formatDuration(setElapsedSeconds)}
+                  </span>
+                </div>
+                {matchState.setNumber === decidingSetNumber && (
+                  <div className="text-[8px] md:text-[10px] font-bold text-amber-300 bg-amber-900/40 border border-amber-500/40 px-2 py-0.5 rounded-full mb-0.5">
+                    SET PENENTUAN (15 POIN)
+                  </div>
+                )}
+                <div className="text-xl md:text-3xl landscape:text-lg font-black text-slate-200 leading-tight">VS</div>
+
+                {matchState.scoreA === 0 && matchState.scoreB === 0 && (
+                  <button
+                    type="button"
+                    onClick={toggleInitialServe}
+                    className="mt-1 md:mt-2 landscape:mt-0.5 px-2 md:px-4 py-1 md:py-1.5 rounded-full text-[9px] md:text-xs font-bold bg-yellow-500 hover:bg-yellow-400 text-slate-900 transition-colors shadow-md whitespace-nowrap"
+                  >
+                    ⇄ Tukar Servis
+                  </button>
+                )}
+
+                <div className="flex items-center gap-1 md:gap-1.5 mt-1 md:mt-2 landscape:mt-0.5">
+                  <button
+                    type="button"
+                    onClick={undo}
+                    disabled={history.length === 0}
+                    className={`px-2 md:px-3 py-1 md:py-1.5 rounded-lg text-[10px] md:text-xs font-semibold flex items-center gap-1 transition-all ${history.length === 0 ? 'bg-slate-700 text-slate-500 cursor-not-allowed' : 'bg-slate-700 hover:bg-slate-600 text-white'}`}
+                  >
+                    ⟲ Undo
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handlePrint}
+                    className="px-2 md:px-3 py-1 md:py-1.5 rounded-lg text-[10px] md:text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white shadow-md transition-colors whitespace-nowrap"
+                  >
+                    🖨️ PDF
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowResetModal(true)}
+                    className="px-2 md:px-2.5 py-1 md:py-1.5 rounded-lg text-[10px] md:text-xs font-semibold bg-slate-700 hover:bg-red-600 text-slate-200 hover:text-white transition-colors whitespace-nowrap"
+                    title="Mulai pertandingan baru"
+                  >
+                    ↺ Baru
+                  </button>
+                </div>
+              </div>
+
+              {/* KANAN SCORE */}
+              {renderScorePanel(rightTeamKey)}
+            </div>
+          </header>
+
+          {/* MAIN COURT AREA */}
+          <main className="flex-1 flex flex-col items-center justify-center p-2 md:p-4 relative min-h-0">
+
+            {/* MODAL KONFIRMASI MULAI PERTANDINGAN BARU */}
+            {showResetModal && (
+              <div className="fixed inset-0 bg-slate-950/90 z-[90] flex items-center justify-center backdrop-blur-sm p-4">
+                <div className="bg-slate-800 p-5 md:p-6 rounded-2xl border-2 border-red-500/70 text-center shadow-2xl max-w-sm w-full">
+                  <h3 className="text-lg md:text-xl font-black text-white mb-2">Mulai Pertandingan Baru?</h3>
+                  <p className="text-xs md:text-sm text-slate-300 mb-5">
+                    Data pertandingan saat ini akan dihapus dan Anda akan kembali ke halaman Setup awal.
+                  </p>
+                  <div className="flex gap-3">
+                    <button
+                      type="button"
+                      onClick={() => setShowResetModal(false)}
+                      className="flex-1 bg-slate-700 hover:bg-slate-600 text-white font-bold py-2.5 rounded-xl text-sm"
+                    >
+                      Batal
+                    </button>
+                    <button
+                      type="button"
+                      onClick={confirmResetToSetup}
+                      className="flex-1 bg-red-600 hover:bg-red-500 text-white font-bold py-2.5 rounded-xl text-sm shadow-lg"
+                    >
+                      Ya, Mulai Baru
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* OVERLAY PERTANDINGAN SELESAI */}
+            {matchState.gameOver && (
+              <div className="absolute inset-0 bg-slate-900/90 z-50 flex items-center justify-center backdrop-blur-sm">
+                <div className="bg-slate-800 p-4 md:p-8 rounded-2xl border-4 border-emerald-500 text-center shadow-2xl max-w-lg w-full mx-4">
+                  <h2 className="text-2xl md:text-4xl font-black text-emerald-400 mb-2 md:mb-4">PERTANDINGAN SELESAI</h2>
+                  <p className="text-lg md:text-2xl mb-1">Pemenang: <span className="font-bold text-white">{matchState.winner}</span></p>
+                  <p className="text-sm text-slate-300 mb-5">Skor Set Akhir: {matchState.setsA} - {matchState.setsB}</p>
+                  <button type="button" onClick={confirmResetToSetup} className="bg-emerald-600 hover:bg-emerald-500 text-white font-bold py-2.5 md:py-3 px-6 rounded-full w-full">
+                    Mulai Pertandingan Baru
+                  </button>
+                  <button type="button" onClick={handlePrint} className="mt-2 bg-slate-700 hover:bg-slate-600 text-white font-bold py-2.5 md:py-3 px-6 rounded-full w-full flex justify-center items-center gap-2">
+                    🖨️ Download Score Sheet PBVSI (PDF)
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* OVERLAY SET SELESAI */}
+            {!matchState.gameOver && isSetFinished && !showNextSetModal && (
+              <div className="absolute inset-0 bg-slate-900/80 z-40 flex items-center justify-center backdrop-blur-sm">
+                <div className="bg-slate-800 p-4 md:p-8 rounded-2xl border border-slate-600 text-center shadow-2xl mx-4 max-w-md w-full">
+                  <h2 className="text-xl md:text-3xl font-bold text-white mb-2">SET {matchState.setNumber} SELESAI</h2>
+                  <div className="bg-slate-900/70 rounded-xl p-3 mb-4 text-xs md:text-sm text-slate-200 space-y-1 border border-slate-700">
+                    <div className="font-bold text-base md:text-lg text-emerald-400">
+                      {teamA} {matchState.scoreA} - {matchState.scoreB} {teamB}
+                    </div>
+                    <div>Durasi Set: <span className="font-mono font-bold text-amber-300">{formatDuration(setElapsedSeconds)}</span></div>
+                    <div className="text-slate-400">
+                      Time Out: {matchState.timeoutsA} - {matchState.timeoutsB} | Ganti: {matchState.subsA} - {matchState.subsB}
+                    </div>
+                  </div>
+                  <p className="text-xs text-slate-400 mb-4">
+                    {matchState.setNumber + 1 === decidingSetNumber
+                      ? `Set ${decidingSetNumber} adalah Set Penentuan: Target 15 poin & otomatis tukar lapangan di skor 8.`
+                      : 'Silakan atur posisi awal pemain untuk set berikutnya (lapangan otomatis bertukar).'}
+                  </p>
+                  <button type="button" onClick={openNextSetModal} className="bg-blue-600 hover:bg-blue-500 text-white font-bold py-2.5 md:py-3 px-6 rounded-full shadow-lg text-sm md:text-base">
+                    Atur Posisi &amp; Lanjut ke Set {matchState.setNumber + 1}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* MODAL INPUT POSISI BARU SEBELUM MEMULAI SET BERIKUTNYA */}
+            {showNextSetModal && (() => {
+              const nextSetNum = matchState.setNumber + 1;
+              const nextIsTeamALeft = !matchState.isTeamALeft;
+              const nextLeftKey = nextIsTeamALeft ? 'A' : 'B';
+              const nextRightKey = nextIsTeamALeft ? 'B' : 'A';
+
+              const renderTeamLineupEditor = (teamKey, side) => {
+                const isA = teamKey === 'A';
+                const teamName = isA ? teamA : teamB;
+                const lineup = isA ? nextLineupA : nextLineupB;
+                const setLineup = isA ? setNextLineupA : setNextLineupB;
+                const updatePos = (idx, val) => {
+                  const updated = [...lineup];
+                  updated[idx] = val;
+                  setLineup(updated);
+                  setNextSetError('');
+                };
+
+                const boxClass = isA ? 'bg-blue-50 border-blue-200' : 'bg-red-50 border-red-200';
+                const titleClass = isA ? 'text-blue-700 border-blue-200' : 'text-red-700 border-red-200';
+                const serveHighlight = isA ? 'bg-blue-100 border-blue-400 font-black' : 'bg-red-100 border-red-400 font-black';
+
+                const renderInput = (posIdx, label, isP1 = false) => (
+                  <div className="flex flex-col">
+                    <span className="text-[10px] font-bold text-slate-500 text-center mb-0.5">{label}</span>
+                    <input
+                      type="text"
+                      value={lineup[posIdx]}
+                      onChange={(e) => updatePos(posIdx, e.target.value)}
+                      placeholder={label}
+                      className={`w-full p-1.5 md:p-2 border rounded-lg text-center text-sm md:text-base font-bold outline-none focus:ring-2 focus:ring-blue-500 ${isP1 ? serveHighlight : 'bg-white border-slate-300'}`}
+                    />
+                  </div>
+                );
+
+                return (
+                  <div className={`p-3 md:p-4 rounded-xl border ${boxClass}`}>
+                    <div className={`flex items-center justify-between border-b pb-1.5 mb-2 ${titleClass}`}>
+                      <span className="font-black text-sm md:text-base truncate">{teamName}</span>
+                      <span className="text-[10px] font-bold uppercase bg-white/80 px-2 py-0.5 rounded-full border border-current shrink-0">
+                        Lapangan {side === 'left' ? 'Kiri' : 'Kanan'}
+                      </span>
+                    </div>
+
+                    {side === 'left' ? (
+                      <>
+                        <div className="grid grid-cols-2 gap-2 text-[10px] text-center font-bold text-slate-500 mb-1">
+                          <div>Belakang</div>
+                          <div>Depan (Net)</div>
+                        </div>
+                        <div className="grid grid-cols-2 gap-2">
+                          <div className="flex flex-col gap-1.5">
+                            {renderInput(4, 'Pos 5')}
+                            {renderInput(5, 'Pos 6')}
+                            {renderInput(0, 'Pos 1 (Serve)', true)}
+                          </div>
+                          <div className="flex flex-col gap-1.5">
+                            {renderInput(3, 'Pos 4')}
+                            {renderInput(2, 'Pos 3')}
+                            {renderInput(1, 'Pos 2')}
+                          </div>
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <div className="grid grid-cols-2 gap-2 text-[10px] text-center font-bold text-slate-500 mb-1">
+                          <div>Depan (Net)</div>
+                          <div>Belakang</div>
+                        </div>
+                        <div className="grid grid-cols-2 gap-2">
+                          <div className="flex flex-col gap-1.5">
+                            {renderInput(1, 'Pos 2')}
+                            {renderInput(2, 'Pos 3')}
+                            {renderInput(3, 'Pos 4')}
+                          </div>
+                          <div className="flex flex-col gap-1.5">
+                            {renderInput(0, 'Pos 1 (Serve)', true)}
+                            {renderInput(5, 'Pos 6')}
+                            {renderInput(4, 'Pos 5')}
+                          </div>
+                        </div>
+                      </>
+                    )}
+                  </div>
+                );
+              };
+
+              return (
+                <div className="fixed inset-0 bg-slate-950/90 z-[75] flex items-center justify-center backdrop-blur-sm p-3 overflow-y-auto">
+                  <div className="bg-white text-slate-800 rounded-2xl shadow-2xl w-full max-w-3xl p-4 md:p-6 my-auto max-h-[95vh] overflow-y-auto">
+                    <div className="text-center border-b border-slate-200 pb-2 mb-3">
+                      <h3 className="text-lg md:text-2xl font-black text-slate-800 uppercase">
+                        Atur Posisi Awal Set {nextSetNum}
+                      </h3>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        Masukkan susunan nomor punggung baru (P1–P6) sebelum memulai Set {nextSetNum}. Posisi lapangan sudah otomatis ditukar.
+                      </p>
+                    </div>
+
+                    <div className="grid md:grid-cols-2 gap-3 md:gap-5 mb-3">
+                      {renderTeamLineupEditor(nextLeftKey, 'left')}
+                      {renderTeamLineupEditor(nextRightKey, 'right')}
+                    </div>
+
+                    {/* PILIH SERVIS PERTAMA SET BERIKUTNYA */}
+                    <div className="bg-slate-50 border border-slate-200 rounded-xl p-2.5 md:p-3 mb-3 flex flex-col sm:flex-row items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-slate-700">
+                        Servis Pertama Set {nextSetNum} {nextSetNum === decidingSetNumber ? '(Hasil Undian/Toss)' : ''}:
+                      </span>
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setNextServe('A')}
+                          className={`px-4 py-1.5 rounded-full text-xs font-bold transition-colors ${nextServe === 'A' ? 'bg-blue-600 text-white shadow' : 'bg-white text-slate-600 border border-slate-300 hover:bg-slate-100'}`}
+                        >
+                          {teamA}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setNextServe('B')}
+                          className={`px-4 py-1.5 rounded-full text-xs font-bold transition-colors ${nextServe === 'B' ? 'bg-red-600 text-white shadow' : 'bg-white text-slate-600 border border-slate-300 hover:bg-slate-100'}`}
+                        >
+                          {teamB}
+                        </button>
+                      </div>
+                    </div>
+
+                    {nextSetError && (
+                      <div className="mb-3 p-2 rounded-lg bg-red-100 border border-red-300 text-red-700 text-xs font-bold text-center">
+                        ⚠️ {nextSetError}
+                      </div>
+                    )}
+
+                    <div className="flex gap-3">
+                      <button
+                        type="button"
+                        onClick={() => setShowNextSetModal(false)}
+                        className="flex-1 bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold py-2.5 md:py-3 rounded-xl transition-colors text-sm"
+                      >
+                        Kembali
+                      </button>
+                      <button
+                        type="button"
+                        onClick={startNextSet}
+                        className="flex-[2] bg-emerald-600 hover:bg-emerald-500 text-white font-black py-2.5 md:py-3 rounded-xl shadow-lg transition-colors text-sm md:text-base"
+                      >
+                        MULAI SET {nextSetNum}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* MODAL SUBSTITUSI PEMAIN (ATURAN PBVSI) */}
+            {subModal.isOpen && (() => {
+              const activeTeam = subModal.team;
+              const activeTeamName = activeTeam === 'A' ? teamA : teamB;
+              const activePos = activeTeam === 'A' ? matchState.posA : matchState.posB;
+              const activeRoles = activeTeam === 'A' ? matchState.roleA : matchState.roleB;
+              const activeSlots = activeTeam === 'A' ? matchState.subSlotsA : matchState.subSlotsB;
+              const subsUsed = activeTeam === 'A' ? matchState.subsA : matchState.subsB;
+              const selectedSlot = subModal.roleId ? activeSlots[subModal.roleId] : null;
+              const isMaxTeamSubs = subsUsed >= 6;
+              const isSlotExhausted = selectedSlot && selectedSlot.count >= 2;
+              const isReturningStarter = selectedSlot && selectedSlot.count === 1;
+
+              return (
+                <div className="fixed inset-0 bg-slate-900/85 z-[70] flex items-center justify-center backdrop-blur-sm p-3 overflow-y-auto">
+                  <div className="bg-white p-4 md:p-6 rounded-2xl text-slate-800 shadow-2xl max-w-md w-full my-auto">
+                    <div className="flex items-center justify-between border-b border-slate-200 pb-2 mb-3">
+                      <div>
+                        <h3 className="text-base md:text-xl font-black text-slate-800">Pergantian Pemain</h3>
+                        <p className="text-[11px] md:text-xs text-slate-500">
+                          {activeTeamName} • Skor Saat Ini: <strong className="text-slate-800">{matchState.scoreA} - {matchState.scoreB}</strong>
+                        </p>
+                      </div>
+                      <span className={`px-2.5 py-1 rounded-full text-xs font-extrabold ${isMaxTeamSubs ? 'bg-red-100 text-red-700' : 'bg-emerald-100 text-emerald-700'}`}>
+                        {subsUsed} / 6 Ganti
+                      </span>
+                    </div>
+
+                    {isMaxTeamSubs && (
+                      <div className="mb-3 p-2.5 rounded-lg bg-red-50 border border-red-200 text-red-700 text-xs font-semibold text-center">
+                        Batas maksimal 6 kali pergantian pemain di Set {matchState.setNumber} sudah habis.
+                      </div>
+                    )}
+
+                    {/* PILIH PEMAIN DI LAPANGAN (P1 - P6) */}
+                    <div className="mb-3">
+                      <label className="block text-xs font-bold text-slate-600 mb-1.5">
+                        1. Pilih Pemain yang Keluar (di Lapangan):
+                      </label>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {activePos.map((num, idx) => {
+                          const rId = activeRoles[idx];
+                          const sData = activeSlots[rId] || { starter: num, subPlayer: '', count: 0 };
+                          const isSelected = subModal.positionIndex === idx;
+                          const isLocked = sData.count >= 2;
+
+                          return (
+                            <button
+                              key={idx}
+                              type="button"
+                              onClick={() => selectPlayerForSub(idx)}
+                              className={`p-2 rounded-xl border-2 text-center transition-all ${
+                                isSelected
+                                  ? 'border-blue-600 bg-blue-50 shadow-sm'
+                                  : isLocked
+                                  ? 'border-slate-200 bg-slate-100 opacity-60'
+                                  : 'border-slate-200 hover:border-blue-300 bg-white'
+                              }`}
+                            >
+                              <div className="text-[10px] font-bold text-slate-400">Posisi {idx + 1}</div>
+                              <div className="text-lg font-black text-slate-800 leading-tight">#{num}</div>
+                              <div className={`text-[9px] font-bold mt-0.5 ${
+                                sData.count === 2 ? 'text-red-600' : sData.count === 1 ? 'text-amber-600' : 'text-emerald-600'
+                              }`}>
+                                {sData.count === 0 && '0/2 (Baru)'}
+                                {sData.count === 1 && `1/2 (Kembali #${sData.starter})`}
+                                {sData.count === 2 && '2/2 (Penuh)'}
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* INPUT PEMAIN MASUK */}
+                    {subModal.positionIndex !== null && (
+                      <div className="bg-slate-50 p-3 rounded-xl border border-slate-200 mb-3">
+                        <div className="text-xs text-slate-600 mb-2">
+                          Keluar: <strong className="text-red-600">No. {subModal.oldNumber}</strong> (Posisi {subModal.positionIndex + 1})
+                          {isReturningStarter && (
+                            <span className="block text-[11px] text-amber-700 font-semibold mt-0.5">
+                              ⓘ Aturan PBVSI: Hanya pemain awal No. {selectedSlot.starter} yang boleh masuk kembali.
+                            </span>
+                          )}
+                          {isSlotExhausted && (
+                            <span className="block text-[11px] text-red-600 font-semibold mt-0.5">
+                              ✕ Pasangan No. {selectedSlot.starter} &amp; No. {selectedSlot.subPlayer} sudah mencapai 2x pergantian di set ini.
+                            </span>
+                          )}
+                        </div>
+                        <label className="block text-xs font-bold text-slate-700 mb-1">
+                          2. Nomor Punggung Pemain Masuk:
+                        </label>
+                        <input
+                          type="text"
+                          value={subInput}
+                          onChange={(e) => {
+                            setSubInput(e.target.value);
+                            setSubError('');
+                          }}
+                          readOnly={isReturningStarter || isSlotExhausted || isMaxTeamSubs}
+                          placeholder="Masukkan No. Punggung"
+                          className={`w-full p-2.5 border rounded-lg text-center text-lg font-black outline-none ${
+                            isReturningStarter
+                              ? 'bg-amber-50 border-amber-300 text-amber-900'
+                              : isSlotExhausted || isMaxTeamSubs
+                              ? 'bg-slate-200 border-slate-300 text-slate-500'
+                              : 'bg-white border-slate-300 focus:ring-2 focus:ring-blue-500'
+                          }`}
+                          autoFocus={!isReturningStarter && !isSlotExhausted && !isMaxTeamSubs}
+                        />
+                      </div>
+                    )}
+
+                    {/* PESAN VALIDASI ERROR */}
+                    {subError && (
+                      <div className="mb-3 p-2 rounded-lg bg-red-100 border border-red-300 text-red-700 text-xs font-semibold text-center">
+                        ⚠️ {subError}
+                      </div>
+                    )}
+
+                    {/* RINGKASAN RIWAYAT PERGANTIAN DI SET INI */}
+                    {subsUsed > 0 && (
+                      <div className="mb-3 max-h-20 overflow-y-auto bg-slate-50 border border-slate-200 rounded-lg p-2 text-[10px] text-slate-600 space-y-0.5">
+                        <div className="font-bold text-slate-700 mb-0.5">Tercatat di Set {matchState.setNumber}:</div>
+                        {Object.entries(activeSlots)
+                          .filter(([, s]) => s.count > 0)
+                          .map(([rId, s]) => (
+                            <div key={rId} className="flex justify-between">
+                              <span>#{s.starter} ⇄ #{s.subPlayer}</span>
+                              <span className="font-mono font-bold text-slate-800">
+                                {s.scoreOut}{s.scoreIn ? ` | ${s.scoreIn}` : ''}
+                              </span>
+                            </div>
+                          ))}
+                      </div>
+                    )}
+
+                    <div className="flex justify-between gap-2 md:gap-3">
+                      <button
+                        type="button"
+                        onClick={closeSubModal}
+                        className="flex-1 bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold py-2.5 rounded-xl transition-colors text-sm"
+                      >
+                        Batal
+                      </button>
+                      <button
+                        type="button"
+                        onClick={confirmSubstitution}
+                        disabled={subModal.positionIndex === null || isMaxTeamSubs || isSlotExhausted}
+                        className="flex-1 bg-blue-600 hover:bg-blue-500 disabled:bg-slate-300 disabled:cursor-not-allowed text-white font-bold py-2.5 rounded-xl transition-colors shadow-md text-sm"
+                      >
+                        Simpan Ganti
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* MODAL HITUNG MUNDUR TIME OUT 30 DETIK */}
+            {timeoutModal.isOpen && (
+              <div className="fixed inset-0 bg-slate-950/90 z-[80] flex items-center justify-center backdrop-blur-sm p-4">
+                <div className={`bg-slate-800 p-5 md:p-8 rounded-2xl border-4 text-center shadow-2xl max-w-md w-full ${timeoutModal.team === 'A' ? 'border-blue-500' : 'border-red-500'}`}>
+                  <div className="text-xs md:text-sm font-bold uppercase tracking-widest text-amber-400 mb-1">
+                    TIME OUT BERLANGSUNG
+                  </div>
+                  <h3 className={`text-xl md:text-3xl font-black mb-4 truncate ${timeoutModal.team === 'A' ? 'text-blue-400' : 'text-red-400'}`}>
+                    {timeoutModal.team === 'A' ? teamA : teamB}
+                  </h3>
+
+                  <div className={`text-7xl md:text-8xl font-black tabular-nums leading-none my-3 transition-colors ${
+                    timeoutModal.timeLeft === 0
+                      ? 'text-red-500 animate-bounce'
+                      : timeoutModal.timeLeft <= 5
+                      ? 'text-amber-400 animate-pulse'
+                      : 'text-white'
+                  }`}>
+                    {String(timeoutModal.timeLeft).padStart(2, '0')}
+                  </div>
+                  <div className="text-xs md:text-sm text-slate-400 font-semibold mb-4">
+                    {timeoutModal.timeLeft === 0 ? 'WAKTU HABIS! KEMBALI KE LAPANGAN' : 'DETIK TERSISA'}
+                  </div>
+
+                  <div className="w-full h-3 bg-slate-700 rounded-full overflow-hidden mb-6">
+                    <div
+                      className={`h-full transition-all duration-1000 ease-linear ${timeoutModal.timeLeft <= 5 ? 'bg-red-500' : 'bg-amber-400'}`}
+                      style={{ width: `${(timeoutModal.timeLeft / 30) * 100}%` }}
+                    />
+                  </div>
+
+                  <div className="flex gap-3">
+                    {timeoutModal.timeLeft > 0 && (
+                      <button
+                        type="button"
+                        onClick={toggleTimeoutPause}
+                        className="flex-1 bg-slate-700 hover:bg-slate-600 text-white font-bold py-3 px-4 rounded-xl transition-colors text-sm md:text-base"
+                      >
+                        {timeoutModal.isRunning ? '⏸ Jeda' : '▶ Lanjut'}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={closeTimeoutModal}
+                      className="flex-1 bg-emerald-600 hover:bg-emerald-500 text-white font-bold py-3 px-4 rounded-xl transition-colors shadow-lg text-sm md:text-base"
+                    >
+                      {timeoutModal.timeLeft === 0 ? 'Lanjut Pertandingan' : 'Selesai Lebih Awal'}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            <div className="text-center text-slate-400 text-[9px] md:text-sm mb-1 md:mb-3 landscape:hidden">
+              Tip: Putar HP (Landscape) untuk lapangan lebih besar. Klik pemain atau tombol ⇄ Ganti untuk substitusi.
+            </div>
+
+            {/* VISUALISASI LAPANGAN VOLI */}
+            <div className="w-full max-w-5xl aspect-[2/1] max-h-full bg-orange-300 rounded-sm border-[4px] md:border-[6px] border-white shadow-2xl relative flex">
+
+              {/* GARIS TENGAH & NET */}
+              <div className="absolute top-0 bottom-0 left-1/2 w-1.5 md:w-2 -ml-[3px] md:-ml-1 bg-white z-10 flex flex-col justify-between items-center shadow-sm">
+                <div className="w-3 h-3 md:w-4 md:h-4 bg-slate-800 rounded-full border-2 border-white -mt-1.5 md:-mt-2"></div>
+                <div className="w-3 h-3 md:w-4 md:h-4 bg-slate-800 rounded-full border-2 border-white -mb-1.5 md:-mb-2"></div>
+              </div>
+              {/* GARIS SERANG 3M */}
+              <div className="absolute top-0 bottom-0 left-[33.33%] w-0.5 md:w-1 -ml-px md:-ml-0.5 bg-white/70"></div>
+              <div className="absolute top-0 bottom-0 right-[33.33%] w-0.5 md:w-1 -mr-px md:-mr-0.5 bg-white/70"></div>
+
+              {/* LAPANGAN KIRI */}
+              <div className="flex-1 relative p-1 md:p-2 grid grid-cols-2 grid-rows-3 gap-1 md:gap-2">
+                <PlayerNode num={leftPos[4]} roleId={leftRole[4]} posLabel="5" isServer={false} team={leftTeamKey} side="left" onClick={() => openSubModal(leftTeamKey, 4)} />
+                <PlayerNode num={leftPos[3]} roleId={leftRole[3]} posLabel="4" isServer={false} team={leftTeamKey} side="left" onClick={() => openSubModal(leftTeamKey, 3)} />
+
+                <PlayerNode num={leftPos[5]} roleId={leftRole[5]} posLabel="6" isServer={false} team={leftTeamKey} side="left" onClick={() => openSubModal(leftTeamKey, 5)} />
+                <PlayerNode num={leftPos[2]} roleId={leftRole[2]} posLabel="3" isServer={false} team={leftTeamKey} side="left" onClick={() => openSubModal(leftTeamKey, 2)} />
+
+                <PlayerNode num={leftPos[0]} roleId={leftRole[0]} posLabel="1" isServer={matchState.serving === leftTeamKey} team={leftTeamKey} side="left" onClick={() => openSubModal(leftTeamKey, 0)} />
+                <PlayerNode num={leftPos[1]} roleId={leftRole[1]} posLabel="2" isServer={false} team={leftTeamKey} side="left" onClick={() => openSubModal(leftTeamKey, 1)} />
+              </div>
+
+              {/* LAPANGAN KANAN */}
+              <div className="flex-1 relative p-1 md:p-2 grid grid-cols-2 grid-rows-3 gap-1 md:gap-2">
+                <PlayerNode num={rightPos[1]} roleId={rightRole[1]} posLabel="2" isServer={false} team={rightTeamKey} side="right" onClick={() => openSubModal(rightTeamKey, 1)} />
+                <PlayerNode num={rightPos[0]} roleId={rightRole[0]} posLabel="1" isServer={matchState.serving === rightTeamKey} team={rightTeamKey} side="right" onClick={() => openSubModal(rightTeamKey, 0)} />
+
+                <PlayerNode num={rightPos[2]} roleId={rightRole[2]} posLabel="3" isServer={false} team={rightTeamKey} side="right" onClick={() => openSubModal(rightTeamKey, 2)} />
+                <PlayerNode num={rightPos[5]} roleId={rightRole[5]} posLabel="6" isServer={false} team={rightTeamKey} side="right" onClick={() => openSubModal(rightTeamKey, 5)} />
+
+                <PlayerNode num={rightPos[3]} roleId={rightRole[3]} posLabel="4" isServer={false} team={rightTeamKey} side="right" onClick={() => openSubModal(rightTeamKey, 3)} />
+                <PlayerNode num={rightPos[4]} roleId={rightRole[4]} posLabel="5" isServer={false} team={rightTeamKey} side="right" onClick={() => openSubModal(rightTeamKey, 4)} />
+              </div>
+            </div>
+          </main>
+
+          {/* FOOTER / TOMBOL TAMBAH POIN */}
+          <footer className="bg-slate-800 border-t border-slate-700 p-2 md:p-4 landscape:p-1.5 landscape:md:p-2 shrink-0">
+            <div className="max-w-5xl mx-auto flex flex-row gap-2 md:gap-6">
+              {renderAddPointBtn(leftTeamKey)}
+              {renderAddPointBtn(rightTeamKey)}
+            </div>
+          </footer>
+
+          {/* TAMPILAN CETAK PDF: FORMAT RESMI PBVSI (BAHASA INDONESIA) */}
+          <div style={{ position: 'absolute', top: '-9999px', left: '-9999px' }}>
+            <div id="pbvsi-scoresheet" className="bg-white text-black font-sans p-2 flex flex-col box-border" style={{ width: '11.2in', height: '7.7in' }}>
+
+              {/* HEADER PBVSI DENGAN LOGO */}
+              <div className="flex border-2 border-black mb-1 p-1.5 items-center">
+                <div className="flex-1">
+                  <div className="font-bold text-xs mb-0.5">Nama Kejuaraan : ...................................................................</div>
+                  <div className="flex gap-3 text-[10px]">
+                    <span>Tanggal: <strong>{new Date().toLocaleDateString('id-ID')}</strong></span>
+                    <span>Mulai: <strong>{matchState.matchStartTime || '-'}</strong></span>
+                    <span>Selesai: <strong>{matchState.matchEndTime || (matchState.gameOver ? formatClockTime(new Date()) : 'Berlangsung')}</strong></span>
+                  </div>
+                </div>
+
+                {/* LOGO EMBLEM PBVSI */}
+                <div className="flex items-center gap-2 border-l-2 border-r-2 border-black px-3 mx-3">
+                  <svg width="40" height="40" viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg" className="shrink-0">
+                    <circle cx="50" cy="50" r="46" fill="#dc2626" stroke="#111827" strokeWidth="4" />
+                    <circle cx="50" cy="50" r="38" fill="#ffffff" stroke="#111827" strokeWidth="2.5" />
+                    <circle cx="50" cy="44" r="22" fill="#facc15" stroke="#111827" strokeWidth="2.5" />
+                    <path d="M29 38 C40 30, 58 30, 71 38" fill="none" stroke="#111827" strokeWidth="2.2" />
+                    <path d="M29 50 C42 44, 58 44, 71 50" fill="none" stroke="#111827" strokeWidth="2.2" />
+                    <path d="M50 22 C44 35, 44 53, 50 66" fill="none" stroke="#111827" strokeWidth="2.2" />
+                    <path d="M36 27 C50 38, 56 50, 62 62" fill="none" stroke="#111827" strokeWidth="2.2" />
+                    <rect x="14" y="64" width="72" height="19" rx="4" fill="#dc2626" stroke="#111827" strokeWidth="2.5" />
+                    <text x="50" y="77.5" textAnchor="middle" fill="#ffffff" fontSize="13" fontWeight="900" fontFamily="sans-serif" letterSpacing="1">PBVSI</text>
+                  </svg>
+                  <div className="text-left leading-tight">
+                    <div className="font-black text-lg tracking-wider text-red-700 leading-none">PBVSI</div>
+                    <div className="text-[7px] font-bold text-black uppercase tracking-tight">INDONESIA</div>
+                  </div>
+                </div>
+
+                <div className="flex-1 text-right">
+                  <div className="font-bold text-[10px]">PERSATUAN BOLA VOLI SELURUH INDONESIA</div>
+                  <div className="font-black text-sm tracking-wide">LEMBAR SKOR PERTANDINGAN (SCORESHEET)</div>
+                </div>
+              </div>
+
+              <div className="flex justify-between items-center font-bold text-xs mb-1.5 border-2 border-black px-2 py-0.5 bg-gray-100">
+                <div>TIM BERTANDING: <span className="underline ml-1 mr-4">[A] {teamA}</span> VS <span className="underline ml-1">[B] {teamB}</span> ({setsToWin} Kemenangan)</div>
+                <div>TOTAL DURASI: <span className="font-mono">{formatDuration(totalsReport.durationSeconds)}</span></div>
+              </div>
+
+              {/* GRID SET ADAPTIF (2x2 untuk Best of 3, 2x3 untuk Best of 5) */}
+              <div className={`flex-1 grid grid-cols-2 ${setsToWin === 2 ? 'grid-rows-2' : 'grid-rows-3'} gap-1.5 min-h-0`}>
+                {allSetsReport.map((setData) => (
+                  <PBVSISetBox
+                    key={setData.setNumber}
+                    setNum={setData.setNumber}
+                    teamA={teamA}
+                    teamB={teamB}
+                    scoreA={setData.scoreA}
+                    scoreB={setData.scoreB}
+                    timeoutsA={setData.timeoutsA}
+                    timeoutsB={setData.timeoutsB}
+                    subsA={setData.subsA}
+                    subsB={setData.subsB}
+                    subSlotsA={setData.subSlotsA}
+                    subSlotsB={setData.subSlotsB}
+                    durationText={setData.played ? formatDuration(setData.durationSeconds) : '-'}
+                  />
+                ))}
+
+                {/* TABEL HASIL PERTANDINGAN STANDAR PBVSI */}
+                <div className="border-2 border-black flex flex-col p-1.5 text-[8px] bg-white overflow-hidden">
+                  <div className="text-center font-black text-[10px] border-b-2 border-black pb-0.5 mb-1 tracking-wider bg-gray-200">
+                    HASIL PERTANDINGAN
+                  </div>
+
+                  <table className="w-full border-collapse border border-black text-center leading-tight">
+                    <thead>
+                      <tr className="bg-gray-100 font-bold">
+                        <th colSpan="4" className="border border-black py-0.5 truncate max-w-[110px]">[A] {teamA}</th>
+                        <th rowSpan="2" className="border border-black py-0.5 px-1 bg-gray-200">SET<br />(Durasi)</th>
+                        <th colSpan="4" className="border border-black py-0.5 truncate max-w-[110px]">[B] {teamB}</th>
+                      </tr>
+                      <tr className="bg-gray-50 font-bold text-[7px]">
+                        <th className="border border-black py-0.5">TO</th>
+                        <th className="border border-black py-0.5">Ganti</th>
+                        <th className="border border-black py-0.5">M</th>
+                        <th className="border border-black py-0.5">Poin</th>
+                        <th className="border border-black py-0.5">Poin</th>
+                        <th className="border border-black py-0.5">M</th>
+                        <th className="border border-black py-0.5">Ganti</th>
+                        <th className="border border-black py-0.5">TO</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {allSetsReport.map((s) => (
+                        <tr key={s.setNumber}>
+                          <td className="border border-black py-0.5">{s.played ? s.timeoutsA : '-'}</td>
+                          <td className="border border-black py-0.5">{s.played ? s.subsA : '-'}</td>
+                          <td className="border border-black py-0.5 font-bold">{s.winner === 'A' ? '1' : (s.winner === 'B' ? '0' : '-')}</td>
+                          <td className="border border-black py-0.5 font-bold">{s.played ? s.scoreA : '-'}</td>
+                          <td className="border border-black py-0.5 bg-gray-50 font-semibold whitespace-nowrap">
+                            Set {s.setNumber} ({s.played ? formatDuration(s.durationSeconds) : '--:--'})
+                          </td>
+                          <td className="border border-black py-0.5 font-bold">{s.played ? s.scoreB : '-'}</td>
+                          <td className="border border-black py-0.5 font-bold">{s.winner === 'B' ? '1' : (s.winner === 'A' ? '0' : '-')}</td>
+                          <td className="border border-black py-0.5">{s.played ? s.subsB : '-'}</td>
+                          <td className="border border-black py-0.5">{s.played ? s.timeoutsB : '-'}</td>
+                        </tr>
+                      ))}
+                      <tr className="bg-gray-200 font-black">
+                        <td className="border border-black py-0.5">{totalsReport.timeoutsA}</td>
+                        <td className="border border-black py-0.5">{totalsReport.subsA}</td>
+                        <td className="border border-black py-0.5">{matchState.setsA}</td>
+                        <td className="border border-black py-0.5">{totalsReport.scoreA}</td>
+                        <td className="border border-black py-0.5 whitespace-nowrap">
+                          TOTAL ({formatDuration(totalsReport.durationSeconds)})
+                        </td>
+                        <td className="border border-black py-0.5">{totalsReport.scoreB}</td>
+                        <td className="border border-black py-0.5">{matchState.setsB}</td>
+                        <td className="border border-black py-0.5">{totalsReport.subsB}</td>
+                        <td className="border border-black py-0.5">{totalsReport.timeoutsB}</td>
+                      </tr>
+                    </tbody>
+                  </table>
+
+                  <div className="mt-1.5 font-bold text-[9px] flex justify-between items-center border border-black px-2 py-0.5 bg-gray-100">
+                    <span>PEMENANG: {matchState.winner || '................................'}</span>
+                    <span>SKOR SET: {matchState.setsA} : {matchState.setsB}</span>
+                  </div>
+
+                  <div className="mt-auto pt-3 flex justify-between px-3 text-[8px]">
+                    <div className="text-center"><div className="border-b border-black w-20 mb-0.5"></div>Wasit 1</div>
+                    <div className="text-center"><div className="border-b border-black w-20 mb-0.5"></div>Wasit 2</div>
+                    <div className="text-center"><div className="border-b border-black w-20 mb-0.5"></div>Pencatat Skor</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+        </div>
+      );
+    }
+
+    // --- KOMPONEN KOTAK SET PBVSI (POIN KOTAK KECIL + CORET MIRING + CATATAN SKOR GANTI) ---
+    function PBVSISetBox({ setNum, teamA, teamB, scoreA, scoreB, timeoutsA = 0, timeoutsB = 0, subsA = 0, subsB = 0, subSlotsA = {}, subSlotsB = {}, durationText = '-' }) {
+      const roleKeys = ['1', '2', '3', '4', '5', '6'];
+      const romanLabels = ['I', 'II', 'III', 'IV', 'V', 'VI'];
+
+      const renderLineupAndSubs = (slots = {}) => (
+        <div className="grid grid-cols-6 gap-0 border border-black mb-1 text-center leading-none">
+          {romanLabels.map((r) => (
+            <div key={`h-${r}`} className="border-r border-black py-0.5 text-[6px] last:border-r-0 bg-gray-100 font-bold">{r}</div>
+          ))}
+          {roleKeys.map((k) => (
+            <div key={`st-${k}`} className="border-r border-t border-black h-2.5 flex items-center justify-center text-[6px] font-bold last:border-r-0">
+              {slots[k]?.starter || ''}
+            </div>
+          ))}
+          {roleKeys.map((k) => (
+            <div key={`sb-${k}`} className="border-r border-t border-black h-2.5 flex items-center justify-center text-[6px] font-bold text-blue-800 last:border-r-0 bg-blue-50/40">
+              {slots[k]?.subPlayer || ''}
+            </div>
+          ))}
+          {roleKeys.map((k) => (
+            <div key={`so-${k}`} className="border-r border-t border-black h-2.5 flex items-center justify-center text-[5.5px] font-mono text-red-700 last:border-r-0">
+              {slots[k]?.scoreOut || ':'}
+            </div>
+          ))}
+          {roleKeys.map((k) => (
+            <div key={`si-${k}`} className="border-r border-t border-black h-2.5 flex items-center justify-center text-[5.5px] font-mono text-red-700 last:border-r-0">
+              {slots[k]?.scoreIn || ':'}
+            </div>
+          ))}
+        </div>
+      );
+
+      const renderPointBoxes = (currentScore) => (
+        <div className="flex-1 mt-auto border-t border-l border-black grid grid-cols-8 grid-rows-6 bg-white">
+          {Array.from({ length: 48 }, (_, i) => i + 1).map((pt) => {
+            const isScored = currentScore >= pt;
+            return (
+              <div
+                key={pt}
+                className={`relative border-r border-b border-black flex items-center justify-center text-[7px] leading-none ${
+                  isScored ? 'font-black text-black bg-red-50/40' : 'text-gray-400'
+                }`}
+              >
+                <span className="relative z-10">{pt}</span>
+                {isScored && (
+                  <svg
+                    className="absolute inset-0 w-full h-full pointer-events-none z-20"
+                    viewBox="0 0 24 18"
+                    preserveAspectRatio="none"
+                  >
+                    <line x1="2" y1="16" x2="22" y2="2" stroke="#dc2626" strokeWidth="1.8" strokeLinecap="round" />
+                  </svg>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      );
+
+      return (
+        <div className="border-2 border-black flex flex-row bg-white h-full overflow-hidden">
+          <div className="w-6 border-r-2 border-black flex flex-col items-center justify-center font-black text-xs bg-gray-200">
+            <span className="transform -rotate-90 whitespace-nowrap block">SET {setNum}</span>
+          </div>
+          <div className="flex-1 flex flex-col">
+            <div className="flex justify-between items-center px-1 py-0.5 border-b border-black bg-gray-50 text-[7px] font-bold">
+              <span>Durasi: {durationText}</span>
+              <span>Skor: {scoreA} - {scoreB}</span>
+            </div>
+            <div className="flex-1 flex flex-row">
+              <div className="flex-1 border-r-2 border-black p-1 flex flex-col">
+                <div className="flex justify-between font-bold border-b border-black pb-0.5 mb-0.5 text-[8px]">
+                  <span className="truncate">[A] {teamA}</span>
+                  <span className="text-[7px] font-normal shrink-0 ml-1">TO:{timeoutsA} | Ganti:{subsA}/6</span>
+                </div>
+                {renderLineupAndSubs(subSlotsA)}
+                {renderPointBoxes(scoreA)}
+              </div>
+
+              <div className="flex-1 p-1 flex flex-col">
+                <div className="flex justify-between font-bold border-b border-black pb-0.5 mb-0.5 text-[8px]">
+                  <span className="truncate">[B] {teamB}</span>
+                  <span className="text-[7px] font-normal shrink-0 ml-1">TO:{timeoutsB} | Ganti:{subsB}/6</span>
+                </div>
+                {renderLineupAndSubs(subSlotsB)}
+                {renderPointBoxes(scoreB)}
+              </div>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    // --- KOMPONEN PEMAIN DI LAPANGAN (6 WARNA SOLID BEROTASI + SERVER DI LUAR LINGKARAN) ---
+    function PlayerNode({ num, roleId, posLabel, isServer, team, side = 'left', onClick }) {
+      const roleColors = {
+        '1': 'bg-green-500 text-slate-950',
+        '2': 'bg-yellow-400 text-slate-950',
+        '3': 'bg-pink-400 text-slate-950',
+        '4': 'bg-purple-500 text-white',
+        '5': 'bg-sky-400 text-slate-950',
+        '6': 'bg-white text-slate-950'
+      };
+
+      const bgClass = roleColors[roleId] || 'bg-white text-slate-950';
+      const teamBorderClass = team === 'A' ? 'border-blue-700' : 'border-red-700';
+      const serverBadgePosClass = side === 'right' ? 'top-full mt-1.5' : 'bottom-full mb-1.5';
+
+      return (
+        <div className="flex items-center justify-center relative">
+          <div className="relative flex items-center justify-center">
+            {isServer && (
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute -inset-1.5 md:-inset-2 rounded-full bg-amber-400/55 animate-ping z-0"
+              />
+            )}
+
+            <button
+              type="button"
+              onClick={onClick}
+              className={`relative z-10 w-10 h-10 sm:w-12 sm:h-12 md:w-16 md:h-16 landscape:w-10 landscape:h-10 landscape:md:w-14 landscape:md:h-14 rounded-full border-[3px] md:border-4 shadow-lg flex items-center justify-center font-black text-sm sm:text-base md:text-2xl landscape:text-sm landscape:md:text-xl cursor-pointer transition-all duration-500 hover:scale-110 active:scale-95 ${bgClass} ${teamBorderClass} ${
+                isServer ? 'ring-2 md:ring-4 ring-amber-300 ring-offset-2 ring-offset-orange-300' : ''
+              }`}
+              title={`Posisi ${posLabel} - No. ${num} (Klik untuk ganti pemain)`}
+            >
+              <span>{num}</span>
+              <span className="absolute -bottom-1.5 -right-1.5 bg-white text-slate-900 text-[8px] md:text-[10px] font-extrabold px-1 py-0.2 rounded border border-slate-400 shadow-sm leading-tight">
+                P{posLabel}
+              </span>
+            </button>
+
+            {isServer && (
+              <span
+                className={`pointer-events-none absolute ${serverBadgePosClass} left-1/2 -translate-x-1/2 z-20 bg-amber-400 text-slate-950 text-[7px] md:text-[9px] font-black px-1.5 py-0.5 rounded-full border border-slate-900 shadow-md whitespace-nowrap flex items-center gap-0.5`}
+              >
+                <span>🏐</span>
+                <span>SERVER</span>
+              </span>
+            )}
+          </div>
+        </div>
+      );
+    }
+
+    const root = ReactDOM.createRoot(document.getElementById('root'));
+    root.render(<VolleyballScoreSheet />);
+  </script>
+</body>
+</html>
